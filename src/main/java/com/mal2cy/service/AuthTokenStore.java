@@ -5,6 +5,7 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -98,6 +99,12 @@ public class AuthTokenStore {
                 ? Files.createTempFile(parent, ".auth-tokens", ".tmp")
                 : Files.createTempFile(".auth-tokens", ".tmp");
         try {
+            try {
+                // Temp files start as owner-only; keep the token file readable as before.
+                Files.setPosixFilePermissions(temp, PosixFilePermissions.fromString("rw-r--r--"));
+            } catch (UnsupportedOperationException e) {
+                // Not a POSIX file system (e.g. Windows); nothing to do.
+            }
             objectMapper.writerWithDefaultPrettyPrinter().writeValue(temp.toFile(), new HashMap<>(state));
             try {
                 Files.move(temp, tokenStorePath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);

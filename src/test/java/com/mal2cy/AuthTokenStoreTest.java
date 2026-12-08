@@ -50,4 +50,15 @@ class AuthTokenStoreTest {
         assertThrows(IOException.class, () -> store.saveValue("other", "x"));
         assertEquals("{\"crunchyrollTvRefreshToken\": \"precious\"", Files.readString(file));
     }
+
+    @Test
+    void keepsTheTokenFileReadableOnPosixSystems() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                dir.getFileSystem().supportedFileAttributeViews().contains("posix"));
+        Path file = dir.resolve("auth-tokens.json");
+        new AuthTokenStore(file.toString(), new ObjectMapper()).saveValue("k", "v");
+
+        assertEquals("rw-r--r--", java.nio.file.attribute.PosixFilePermissions.toString(
+                Files.getPosixFilePermissions(file)));
+    }
 }
