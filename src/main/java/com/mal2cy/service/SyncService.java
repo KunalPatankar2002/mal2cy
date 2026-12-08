@@ -53,6 +53,9 @@ public class SyncService {
     @Autowired
     private NotificationService notificationService;
 
+    @Autowired(required = false)
+    private CrunchyrollTvAuthService crunchyrollTvAuthService;
+
     @Value("${app.sync.conflict-resolution}")
     private String conflictResolution;
 
@@ -247,6 +250,13 @@ public class SyncService {
                 notificationService.notifyInfo("mal2cy sync finished", summary);
             }
 
+        } catch (CrunchyrollLoginRequiredException e) {
+            // Already reported when Crunchyroll rejected the login; only a weekly reminder from here.
+            log.warn("Sync skipped: {}", e.getMessage());
+            logSyncResult("sync", "both", "All", "skipped", e.getMessage());
+            if (crunchyrollTvAuthService != null) {
+                crunchyrollTvAuthService.remindIfDue();
+            }
         } catch (Exception e) {
             log.error("Sync failed: {}", e.getMessage(), e);
             logSyncResult("sync", "both", "All", "failed", e.getMessage());

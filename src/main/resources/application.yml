@@ -12,6 +12,9 @@ spring:
     job-store-type: memory
 
 app:
+  # Address the app is reached at from your phone, used in notification links
+  # (for example http://192.168.1.17:8080 for the Pi).
+  public-url: ${PUBLIC_URL:http://localhost:8080}
   auth:
     token-store-path: ./data/auth-tokens.json
   sync:
