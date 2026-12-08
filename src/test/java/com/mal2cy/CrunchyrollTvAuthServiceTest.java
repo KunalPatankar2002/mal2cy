@@ -8,17 +8,21 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import com.mal2cy.service.AuthTokenStore;
+import com.mal2cy.service.CrunchyrollLoginRequiredException;
 import com.mal2cy.service.CrunchyrollService;
 import com.mal2cy.service.CrunchyrollTvAuthService;
+import com.mal2cy.service.NotificationService;
 
 import okhttp3.Call;
 import okhttp3.OkHttpClient;
@@ -32,6 +36,7 @@ class CrunchyrollTvAuthServiceTest {
     private final OkHttpClient client = mock(OkHttpClient.class);
     private final Call call = mock(Call.class);
     private final AuthTokenStore authTokenStore = mock(AuthTokenStore.class);
+    private final NotificationService notificationService = mock(NotificationService.class);
 
     @Test
     void pollReturnsNullWhileCodeIsNotEnteredYet() throws Exception {
@@ -52,8 +57,11 @@ class CrunchyrollTvAuthServiceTest {
 
         assertEquals("access", result.accessToken());
         assertEquals("acc", result.accountId());
-        verify(authTokenStore).saveValue("crunchyrollTvRefreshToken", "refresh-1");
-        verify(authTokenStore).saveValue("crunchyrollTvDeviceId", "device-1");
+        verify(authTokenStore).saveValues(argThat((Map<String, String> values) ->
+                "refresh-1".equals(values.get("crunchyrollTvRefreshToken"))
+                        && "device-1".equals(values.get("crunchyrollTvDeviceId"))
+                        && values.get("crunchyrollTvActivatedAt") != null
+                        && values.containsKey("crunchyrollTvRejectedAt") && values.get("crunchyrollTvRejectedAt") == null));
         verify(client).newCall(argThat(request -> request.url().toString().endsWith("/auth/v1/device/token")
                 && "Basic tv-client".equals(request.header("Authorization"))));
     }
@@ -84,10 +92,85 @@ class CrunchyrollTvAuthServiceTest {
     }
 
     @Test
+    void getTokenReusesTheAccessTokenUntilItIsAboutToExpire() throws Exception {
+        when(authTokenStore.loadValue("crunchyrollTvRefreshToken")).thenReturn("refresh-1");
+        when(authTokenStore.loadValue("crunchyrollTvDeviceId")).thenReturn("device-1");
+        when(client.newCall(any(Request.class))).thenReturn(call);
+        when(call.execute()).thenReturn(response(200,
+                "{\"access_token\":\"access\",\"expires_in\":300,\"account_id\":\"acc\"}"));
+
+        CrunchyrollTvAuthService service = newTvService();
+        service.getToken();
+        service.getToken();
+        CrunchyrollTvAuthService.TokenResult result = service.getToken();
+
+        assertEquals("access", result.accessToken());
+        verify(client, times(1)).newCall(any(Request.class));
+        verify(authTokenStore, never()).saveValue(org.mockito.ArgumentMatchers.eq("crunchyrollTvRefreshToken"), anyString());
+    }
+
+    @Test
+    void getTokenRefreshesAgainAfterA401() throws Exception {
+        when(authTokenStore.loadValue("crunchyrollTvRefreshToken")).thenReturn("refresh-1");
+        when(authTokenStore.loadValue("crunchyrollTvDeviceId")).thenReturn("device-1");
+        when(client.newCall(any(Request.class))).thenReturn(call);
+        when(call.execute())
+                .thenReturn(response(200, "{\"access_token\":\"a1\",\"expires_in\":300,\"account_id\":\"acc\"}"))
+                .thenReturn(response(200, "{\"access_token\":\"a2\",\"expires_in\":300,\"account_id\":\"acc\"}"));
+
+        CrunchyrollTvAuthService service = newTvService();
+        service.getToken();
+        service.invalidateAccessToken();
+
+        assertEquals("a2", service.getToken().accessToken());
+    }
+
+    @Test
+    void rejectedRefreshTokenIsDroppedNotifiedOnceAndNeverRetried() throws Exception {
+        when(authTokenStore.loadValue("crunchyrollTvRefreshToken")).thenReturn("refresh-1");
+        when(authTokenStore.loadValue("crunchyrollTvDeviceId")).thenReturn("device-1");
+        when(client.newCall(any(Request.class))).thenReturn(call);
+        when(call.execute()).thenReturn(response(400,
+                "{\"code\":\"auth.obtain_access_token.oauth2_error\",\"error\":\"invalid_grant\"}"));
+
+        assertThrows(CrunchyrollLoginRequiredException.class, () -> newTvService().refresh());
+
+        verify(authTokenStore).saveValues(argThat((Map<String, String> values) ->
+                values.containsKey("crunchyrollTvRefreshToken") && values.get("crunchyrollTvRefreshToken") == null
+                        && values.get("crunchyrollTvRejectedAt") != null));
+        verify(notificationService, times(1)).notifyFailure(anyString(), anyString(),
+                org.mockito.ArgumentMatchers.eq("http://pi.local:8080/auth/crunchyroll/activate"));
+    }
+
+    @Test
+    void temporaryFailureKeepsTheSavedLogin() throws Exception {
+        when(authTokenStore.loadValue("crunchyrollTvRefreshToken")).thenReturn("refresh-1");
+        when(authTokenStore.loadValue("crunchyrollTvDeviceId")).thenReturn("device-1");
+        when(client.newCall(any(Request.class))).thenReturn(call);
+        when(call.execute()).thenReturn(response(503, "upstream unavailable"));
+
+        IOException error = assertThrows(IOException.class, () -> newTvService().refresh());
+
+        assertEquals(false, error instanceof CrunchyrollLoginRequiredException);
+        verify(authTokenStore, never()).saveValues(any());
+        verify(notificationService, never()).notifyFailure(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void weeklyReminderIsNotRepeatedWithinAWeek() throws Exception {
+        when(authTokenStore.loadValue("crunchyrollTvRejectedAt")).thenReturn("2026-11-13T18:30:00Z");
+        when(authTokenStore.loadValue("crunchyrollTvReminderSentAt")).thenReturn(java.time.Instant.now().minusSeconds(3600).toString());
+
+        newTvService().remindIfDue();
+
+        verify(notificationService, never()).notifyFailure(anyString(), anyString(), anyString());
+    }
+
+    @Test
     void crunchyrollLoginPrefersActivatedTvLogin() throws Exception {
         CrunchyrollTvAuthService tvAuthService = mock(CrunchyrollTvAuthService.class);
         when(tvAuthService.isActivated()).thenReturn(true);
-        when(tvAuthService.refresh()).thenReturn(new CrunchyrollTvAuthService.TokenResult("tv-access", "acc"));
+        when(tvAuthService.getToken()).thenReturn(new CrunchyrollTvAuthService.TokenResult("tv-access", "acc"));
 
         CrunchyrollService service = newCrunchyrollService(tvAuthService);
         service.authenticate();
@@ -97,10 +180,32 @@ class CrunchyrollTvAuthServiceTest {
     }
 
     @Test
-    void crunchyrollLoginFallsBackToCookieWhenTvLoginFails() throws Exception {
+    void crunchyrollLoginDoesNotFallBackToCookieWhenTvLoginIsRejected() throws Exception {
         CrunchyrollTvAuthService tvAuthService = mock(CrunchyrollTvAuthService.class);
         when(tvAuthService.isActivated()).thenReturn(true);
-        when(tvAuthService.refresh()).thenThrow(new IOException("invalid_grant"));
+        when(tvAuthService.getToken()).thenThrow(new CrunchyrollLoginRequiredException("invalid_grant"));
+
+        CrunchyrollService service = newCrunchyrollService(tvAuthService);
+
+        assertThrows(CrunchyrollLoginRequiredException.class, service::authenticate);
+        verify(client, never()).newCall(any(Request.class));
+    }
+
+    @Test
+    void crunchyrollLoginStopsWithoutAnyRequestWhileReactivationIsNeeded() {
+        CrunchyrollTvAuthService tvAuthService = mock(CrunchyrollTvAuthService.class);
+        when(tvAuthService.isActivated()).thenReturn(false);
+        when(tvAuthService.needsReactivation()).thenReturn(true);
+
+        CrunchyrollService service = newCrunchyrollService(tvAuthService);
+
+        assertThrows(CrunchyrollLoginRequiredException.class, service::getWatchlist);
+        verify(client, never()).newCall(any(Request.class));
+    }
+
+    @Test
+    void crunchyrollLoginUsesCookieWhenNeverActivated() throws Exception {
+        CrunchyrollTvAuthService tvAuthService = mock(CrunchyrollTvAuthService.class);
         when(client.newCall(any(Request.class))).thenReturn(call);
         when(call.execute()).thenReturn(response(200, "{\"access_token\":\"cookie-access\",\"account_id\":\"acc\"}"));
 
@@ -123,6 +228,8 @@ class CrunchyrollTvAuthServiceTest {
         ReflectionTestUtils.setField(service, "tvClientAuth", "tv-client");
         ReflectionTestUtils.setField(service, "tvUserAgent", "Crunchyroll/ANDROIDTV");
         ReflectionTestUtils.setField(service, "tvDeviceName", "mal2cy");
+        ReflectionTestUtils.setField(service, "publicUrl", "http://pi.local:8080/");
+        ReflectionTestUtils.setField(service, "notificationService", notificationService);
         return service;
     }
 

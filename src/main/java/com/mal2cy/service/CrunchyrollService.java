@@ -94,28 +94,25 @@ public class CrunchyrollService {
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     /**
-     * Logs in to Crunchyroll. Once the TV-style activation has been done, its saved
-     * refresh token is used and renewed. Otherwise (or if that fails) it falls back to
-     * the last rotated etp_rt cookie and then the etp_rt cookie from configuration. The
-     * web client id does not support the refresh_token grant, so the cookie alone
-     * cannot renew itself.
+     * Logs in to Crunchyroll. Once the TV-style activation has been done, its access
+     * token is reused until it is about to expire and then renewed with the saved
+     * refresh token. If Crunchyroll rejects that login, this stops with
+     * {@link CrunchyrollLoginRequiredException} and does not try anything else: a dead
+     * login must not be retried, and the old browser cookie is not tried either.
+     * Without TV activation it uses the last rotated etp_rt cookie and then the etp_rt
+     * cookie from configuration (the web client cannot renew a cookie by itself).
      */
     public void authenticate() throws IOException {
-        if (tvAuthService != null && tvAuthService.isActivated()) {
-            try {
-                CrunchyrollTvAuthService.TokenResult result = tvAuthService.refresh();
+        if (tvAuthService != null) {
+            if (tvAuthService.isActivated()) {
+                CrunchyrollTvAuthService.TokenResult result = tvAuthService.getToken();
                 accessToken = result.accessToken();
                 accountId = result.accountId();
-                log.info("Crunchyroll login succeeded using the activated TV login");
                 return;
-            } catch (IOException e) {
-                log.error("Crunchyroll TV login failed, falling back to etp_rt cookie. Re-activate at /auth/crunchyroll/activate: {}",
-                        e.getMessage());
-                if (notificationService != null) {
-                    notificationService.notifyFailure("mal2cy: Crunchyroll login needs re-activation",
-                            "The saved TV login was rejected (" + e.getMessage()
-                                    + "). Open /auth/crunchyroll/activate on the Pi and enter the code at crunchyroll.com/activate.");
-                }
+            }
+            if (tvAuthService.needsReactivation()) {
+                throw new CrunchyrollLoginRequiredException(
+                        "Crunchyroll rejected the saved TV login; activate again at " + tvAuthService.activationLink());
             }
         }
 
@@ -392,11 +389,20 @@ public class CrunchyrollService {
 
         response.close();
         accessToken = null;
+        if (tvAuthService != null) {
+            tvAuthService.invalidateAccessToken();
+        }
         authenticate();
         return okHttpClient.newCall(withAccessToken(builder).build()).execute();
     }
 
     private void ensureAuthenticated() throws IOException {
+        // The TV login keeps its own cache and only refreshes once the access token is
+        // about to expire, so asking it every time is cheap and never uses a stale token.
+        if (tvAuthService != null && (tvAuthService.isActivated() || tvAuthService.needsReactivation())) {
+            authenticate();
+            return;
+        }
         if (accessToken == null || accountId == null) {
             authenticate();
         }

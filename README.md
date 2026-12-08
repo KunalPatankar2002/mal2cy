@@ -76,11 +76,13 @@ The current test suite uses mocked network clients so it can run without live MA
 
 So the `etp_rt` cookie never has to be copied by hand again:
 
-1. Open `http://<pi-address>:8080/auth/crunchyroll/activate`. It returns a short `code`.
-2. Within 5 minutes, enter that code at https://www.crunchyroll.com/activate (like setting up a smart TV).
-3. Check `http://<pi-address>:8080/auth/crunchyroll/activate/status` shows `activated`.
+1. On your phone or PC, open `http://<pi-address>:8080/auth/crunchyroll/activate`. The page shows a short code.
+2. Tap "Open crunchyroll.com/activate" on that page and enter the code within 5 minutes (like setting up a smart TV).
+3. The page says "Done" once Crunchyroll accepts it (`/auth/crunchyroll/activate/status` shows the same as JSON).
 
-The app then logs in like Crunchyroll's Android TV app, saving `crunchyrollTvRefreshToken` and `crunchyrollTvDeviceId` in `./data/auth-tokens.json` and renewing the login on every sync. If that login ever fails, the app logs an error and falls back to `CRUNCHYROLL_ETP_RT`. The TV client id is unofficial; if Crunchyroll retires it, set `CRUNCHYROLL_TV_CLIENT_AUTH` (and optionally `CRUNCHYROLL_TV_USER_AGENT`) to a current one.
+The app then logs in like Crunchyroll's Android TV app, saving `crunchyrollTvRefreshToken` and `crunchyrollTvDeviceId` in `./data/auth-tokens.json`. The short-lived access token is kept in memory and reused until it is about to expire, so a nightly sync renews the login once; any new refresh token Crunchyroll hands back is saved straight away.
+
+If Crunchyroll ever rejects the saved login (`invalid_grant`, for example after "sign out of all devices" or a password change), the app stops using it: it does not retry it, does not fall back to the browser cookie, and skips the sync until you activate again. You get one notification (set `PUBLIC_URL` so tapping it opens the activation page) and a reminder once a week. The TV client id is unofficial; if Crunchyroll retires it, set `CRUNCHYROLL_TV_CLIENT_AUTH` (and optionally `CRUNCHYROLL_TV_USER_AGENT`) to a current one.
 
 ## One Time MAL Setup
 
@@ -99,7 +101,7 @@ After that first authorization, the app will refresh MAL tokens automatically.
 - MAL access tokens are refreshed automatically with the configured refresh token
 - Refreshed MAL tokens are stored at the configured `app.auth.token-store-path`
 - Crunchyroll watch-history cursor is stored in the same local state file as `crunchyrollWatchHistoryCursor`
-- Crunchyroll logins use the activated TV login when present (see One Time Crunchyroll Activation). Otherwise they use the `etp_rt` cookie: a rotated cookie saved as `crunchyrollEtpRt` first, then `CRUNCHYROLL_ETP_RT`. The web client can't renew itself, so without activation an expired cookie has to be copied into `.env` again
+- Crunchyroll logins use the activated TV login when present (see One Time Crunchyroll Activation). If the app was never activated, they use the `etp_rt` cookie: a rotated cookie saved as `crunchyrollEtpRt` first, then `CRUNCHYROLL_ETP_RT`. The web client can't renew itself, so without activation an expired cookie has to be copied into `.env` again
 - Sync failures are logged to `./logs/mal2cy.log` with their stack trace, and a failed lookup for one title is skipped instead of aborting the whole run
 - MAL one-time authorization starts at `/auth/mal/start`
 - JVM optimized for RPi4: 512MB heap
@@ -144,7 +146,7 @@ The application logs accepted watch-history items, skipped regressions, missing 
 
 Set `NTFY_TOPIC` in `.env` to a hard-to-guess name and subscribe to the same topic in the [ntfy](https://ntfy.sh) phone app. You get a notification when:
 - a sync fails (with the error)
-- the activated Crunchyroll TV login is rejected and needs re-activating
+- the activated Crunchyroll TV login is rejected and needs re-activating (once, then a weekly reminder; tapping it opens `PUBLIC_URL` + `/auth/crunchyroll/activate`)
 - a sync changed something or had per-title errors (a one-line summary)
 
 ## Title Matching

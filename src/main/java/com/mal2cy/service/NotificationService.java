@@ -35,22 +35,33 @@ public class NotificationService {
     }
 
     public void notifyFailure(String title, String message) {
-        send(title, message, "high", "warning");
+        send(title, message, "high", "warning", null);
+    }
+
+    /**
+     * Like {@link #notifyFailure(String, String)}, but tapping the notification opens clickUrl.
+     */
+    public void notifyFailure(String title, String message, String clickUrl) {
+        send(title, message, "high", "warning", clickUrl);
     }
 
     public void notifyInfo(String title, String message) {
-        send(title, message, "default", "tv");
+        send(title, message, "default", "tv", null);
     }
 
-    private void send(String title, String message, String priority, String tags) {
+    private void send(String title, String message, String priority, String tags, String clickUrl) {
         if (!isEnabled()) {
             return;
         }
-        Request request = new Request.Builder()
+        Request.Builder builder = new Request.Builder()
                 .url(ntfyUrl.replaceAll("/+$", "") + "/" + ntfyTopic.trim())
                 .header("Title", title)
                 .header("Priority", priority)
-                .header("Tags", tags)
+                .header("Tags", tags);
+        if (clickUrl != null && !clickUrl.isBlank()) {
+            builder.header("Click", clickUrl);
+        }
+        Request request = builder
                 .post(RequestBody.create(message, MediaType.parse("text/plain; charset=utf-8")))
                 .build();
         try (Response response = okHttpClient.newCall(request).execute()) {
