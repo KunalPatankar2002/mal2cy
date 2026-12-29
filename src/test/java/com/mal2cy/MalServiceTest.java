@@ -68,9 +68,45 @@ class MalServiceTest {
 
         MalService malService = new MalService();
         ReflectionTestUtils.setField(malService, "okHttpClient", client);
-        ReflectionTestUtils.setField(malService, "jikanMinIntervalMillis", 1L);
+        ReflectionTestUtils.setField(malService, "authTokenStore", mock(AuthTokenStore.class));
+        ReflectionTestUtils.setField(malService, "baseUrl", "https://api.example.test");
+        ReflectionTestUtils.setField(malService, "accessToken", "token");
+        ReflectionTestUtils.setField(malService, "searchMinIntervalMillis", 1L);
 
         assertNull(malService.findMalIdByTitle("Unknown"));
+    }
+
+    @Test
+    void findMalIdByTitleFailsFastAfterANetworkError() throws Exception {
+        OkHttpClient client = mock(OkHttpClient.class);
+        Call call = mock(Call.class);
+        when(client.newCall(org.mockito.ArgumentMatchers.any(Request.class))).thenReturn(call);
+        when(call.execute()).thenThrow(new java.net.ConnectException("Network is unreachable"));
+
+        MalService malService = new MalService();
+        ReflectionTestUtils.setField(malService, "okHttpClient", client);
+        ReflectionTestUtils.setField(malService, "authTokenStore", mock(AuthTokenStore.class));
+        ReflectionTestUtils.setField(malService, "baseUrl", "https://api.example.test");
+        ReflectionTestUtils.setField(malService, "accessToken", "token");
+        ReflectionTestUtils.setField(malService, "searchMinIntervalMillis", 1L);
+
+        org.junit.jupiter.api.Assertions.assertThrows(IOException.class, () -> malService.findMalIdByTitle("First"));
+        IOException second = org.junit.jupiter.api.Assertions.assertThrows(IOException.class,
+                () -> malService.findMalIdByTitle("Second"));
+        assertEquals("MAL search unreachable earlier in this run: Network is unreachable", second.getMessage());
+        org.mockito.Mockito.verify(call, org.mockito.Mockito.times(1)).execute();
+
+        malService.resetSearchAvailability();
+        org.junit.jupiter.api.Assertions.assertThrows(IOException.class, () -> malService.findMalIdByTitle("Third"));
+        org.mockito.Mockito.verify(call, org.mockito.Mockito.times(2)).execute();
+    }
+
+    @Test
+    void searchQueryIsCutToMalsLimitAtAWordBoundary() {
+        String longTitle = "Isekai de Cheat Skill wo Te ni Shita Ore wa, Genjitsu Sekai wo mo Musou Suru: Level Up wa Jinsei wo Kaeta";
+        String query = MalService.searchQuery(longTitle);
+        assertEquals("Isekai de Cheat Skill wo Te ni Shita Ore wa, Genjitsu Sekai wo", query);
+        assertEquals("One-Punch Man", MalService.searchQuery("  One-Punch Man "));
     }
 
     @Test

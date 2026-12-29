@@ -49,9 +49,7 @@ app:
     redirect-uri: ${MAL_REDIRECT_URI:http://localhost:8080/auth/mal/callback}
     client-id: ${MAL_CLIENT_ID:}
     client-secret: ${MAL_CLIENT_SECRET:}
-  jikan:
-    base-url: https://api.jikan.moe/v4
-    min-interval-millis: 1100
+    search-min-interval-millis: 1000
   match:
     misses-path: ./data/match-misses.json
     overrides-path: ./data/title-overrides.json
