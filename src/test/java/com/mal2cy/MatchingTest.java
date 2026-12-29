@@ -171,24 +171,31 @@ class MatchingTest {
     }
 
     @Test
-    void jikanLookupRetriesOn429AndOnlyAcceptsAMatchingTitle() throws Exception {
+    void malSearchRetriesOn429AndOnlyAcceptsAMatchingTitle() throws Exception {
         OkHttpClient client = mock(OkHttpClient.class);
         Call call = mock(Call.class);
         when(client.newCall(any(Request.class))).thenReturn(call);
         when(call.execute())
                 .thenReturn(response(429, "{}"))
                 .thenReturn(response(200, "{\"data\":["
-                        + "{\"mal_id\":1,\"title\":\"One Piece Film: Red\",\"title_english\":\"One Piece Film Red\"},"
-                        + "{\"mal_id\":21,\"title\":\"One Piece\",\"title_english\":\"One Piece\"}]}"))
-                .thenReturn(response(200, "{\"data\":[{\"mal_id\":5,\"title\":\"Something Else\"}]}"));
+                        + "{\"node\":{\"id\":1,\"title\":\"One Piece Film: Red\",\"alternative_titles\":{\"en\":\"One Piece Film Red\"}}},"
+                        + "{\"node\":{\"id\":21,\"title\":\"One Piece\",\"alternative_titles\":{\"en\":\"One Piece\"}}}]}"))
+                .thenReturn(response(200, "{\"data\":[{\"node\":{\"id\":5,\"title\":\"Something Else\"}}]}"))
+                .thenReturn(response(200, "{\"data\":[{\"node\":{\"id\":32615,\"title\":\"Youjo Senki\","
+                        + "\"alternative_titles\":{\"synonyms\":[\"The Military Chronicles of a Little Girl\"],\"en\":\"Saga of Tanya the Evil\"}}}]}"));
 
         MalService service = new MalService();
         ReflectionTestUtils.setField(service, "okHttpClient", client);
-        ReflectionTestUtils.setField(service, "jikanMinIntervalMillis", 1L);
+        ReflectionTestUtils.setField(service, "authTokenStore", mock(AuthTokenStore.class));
+        ReflectionTestUtils.setField(service, "baseUrl", "https://api.example.test");
+        ReflectionTestUtils.setField(service, "accessToken", "token");
+        ReflectionTestUtils.setField(service, "searchMinIntervalMillis", 1L);
 
         assertEquals("21", service.findMalIdByTitle("ONE PIECE"));
         assertNull(service.findMalIdByTitle("Unrelated Show"));
-        verify(client, times(2)).newCall(argThat(request -> "ONE PIECE".equals(request.url().queryParameter("q"))));
+        assertEquals("32615", service.findMalIdByTitle("Saga of Tanya the Evil"));
+        verify(client, times(2)).newCall(argThat(request -> "ONE PIECE".equals(request.url().queryParameter("q"))
+                && "true".equals(request.url().queryParameter("nsfw"))));
     }
 
     private MatchStore newMatchStore() {
@@ -223,7 +230,7 @@ class MatchingTest {
 
     private static Response response(int code, String body) {
         return new Response.Builder()
-                .request(new Request.Builder().url("https://api.jikan.test").build())
+                .request(new Request.Builder().url("https://api.example.test").build())
                 .protocol(Protocol.HTTP_1_1)
                 .code(code)
                 .message("status")

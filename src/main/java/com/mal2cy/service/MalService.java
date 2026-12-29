@@ -52,25 +52,32 @@ public class MalService {
     @Autowired
     private AuthTokenStore authTokenStore;
 
-    @Value("${app.jikan.base-url:https://api.jikan.moe/v4}")
-    private String jikanBaseUrl = "https://api.jikan.moe/v4";
+    @Value("${app.mal.search-min-interval-millis:1000}")
+    private long searchMinIntervalMillis = 1000;
 
-    @Value("${app.jikan.min-interval-millis:1100}")
-    private long jikanMinIntervalMillis = 1100;
-
-    private static final int JIKAN_MAX_ATTEMPTS = 3;
+    private static final int SEARCH_MAX_ATTEMPTS = 3;
+    // MAL rejects a search query longer than 64 characters (and shorter than 3) with HTTP 400.
+    private static final int SEARCH_MAX_QUERY_LENGTH = 64;
+    private static final int SEARCH_MIN_QUERY_LENGTH = 3;
     private static final Logger log = LoggerFactory.getLogger(MalService.class);
 
-    private long lastJikanRequestMillis;
+    private long lastSearchRequestMillis;
+
+    // Set when a search could not reach MAL, so the rest of the run fails fast instead of
+    // waiting out a connect timeout for every title. Cleared at the start of each sync.
+    private volatile String searchUnreachableReason;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
+
+    // MAL's API leaves out every title it rates "gray" (such as Spy x Family Season 2)
+    // unless a request sets nsfw=true, both from the user's own list and from search.
 
     /**
      * Fetches the authenticated MAL anime list together with title alternatives,
      * current status, watched episode count, and total episode count.
      */
     public List<Map<String, Object>> getAnimeList() throws IOException {
-        String url = baseUrl + "/users/@me/animelist?fields=alternative_titles,list_status,num_episodes&limit=1000";
+        String url = baseUrl + "/users/@me/animelist?fields=alternative_titles,list_status,num_episodes&limit=1000&nsfw=true";
         ensureTokensLoaded();
         Request.Builder builder = new Request.Builder()
                 .url(url)
@@ -130,70 +137,108 @@ public class MalService {
     }
 
     /**
-     * Looks a title up on Jikan and returns the MAL id of a result whose main, English
-     * or alternative title matches it. Requests are spaced out to stay under Jikan's
-     * rate limit and retried on 429, so a throttled lookup is not mistaken for a miss.
+     * Forgets an earlier "MAL search unreachable" failure. Called at the start of each sync.
+     */
+    public void resetSearchAvailability() {
+        searchUnreachableReason = null;
+    }
+
+    /**
+     * Searches MAL for a title and returns the id of a result whose main, English, Japanese
+     * or alternative title matches it. Requests are spaced out and retried on 429 and 5xx,
+     * so a throttled lookup is not mistaken for a miss. A network failure is thrown, and
+     * later searches in the same run fail at once with the same reason.
      */
     public String findMalIdByTitle(String title) throws IOException {
         if (isBlank(title)) {
             return null;
         }
+        String query = searchQuery(title);
+        if (query.length() < SEARCH_MIN_QUERY_LENGTH) {
+            log.info("Skipping MAL search for title='{}' because it is too short to search", title);
+            return null;
+        }
+        if (searchUnreachableReason != null) {
+            throw new IOException("MAL search unreachable earlier in this run: " + searchUnreachableReason);
+        }
 
-        HttpUrl url = HttpUrl.parse(jikanBaseUrl + "/anime").newBuilder()
-                .addQueryParameter("q", title)
-                .addQueryParameter("limit", "5")
+        HttpUrl url = HttpUrl.parse(baseUrl + "/anime").newBuilder()
+                .addQueryParameter("q", query)
+                .addQueryParameter("limit", "10")
+                .addQueryParameter("fields", "alternative_titles")
+                .addQueryParameter("nsfw", "true")
                 .build();
         String wanted = TitleMatcher.normalize(title);
+        ensureTokensLoaded();
 
-        for (int attempt = 1; attempt <= JIKAN_MAX_ATTEMPTS; attempt++) {
-            waitForJikanSlot();
-            try (Response response = okHttpClient.newCall(new Request.Builder().url(url).get().build()).execute()) {
+        for (int attempt = 1; attempt <= SEARCH_MAX_ATTEMPTS; attempt++) {
+            waitForSearchSlot();
+            try (Response response = executeAuthorized(new Request.Builder().url(url).get())) {
                 if (response.code() == 429 || response.code() >= 500) {
-                    log.warn("Jikan lookup for title='{}' returned HTTP {} (attempt {}/{})",
-                            title, response.code(), attempt, JIKAN_MAX_ATTEMPTS);
-                    sleep(jikanMinIntervalMillis * attempt * 2);
+                    log.warn("MAL search for title='{}' returned HTTP {} (attempt {}/{})",
+                            title, response.code(), attempt, SEARCH_MAX_ATTEMPTS);
+                    sleep(searchMinIntervalMillis * attempt * 2);
                     continue;
                 }
                 if (!response.isSuccessful()) {
-                    log.warn("Jikan lookup for title='{}' failed with HTTP {}", title, response.code());
+                    log.warn("MAL search for title='{}' failed with HTTP {}", title, response.code());
                     return null;
                 }
 
                 JsonNode data = objectMapper.readTree(response.body().string()).path("data");
-                for (JsonNode anime : data) {
-                    if (jikanTitles(anime).stream().map(TitleMatcher::normalize).anyMatch(wanted::equals)) {
-                        return anime.path("mal_id").asText(null);
+                for (JsonNode item : data) {
+                    JsonNode node = item.path("node");
+                    if (searchResultTitles(node).stream().map(TitleMatcher::normalize).anyMatch(wanted::equals)) {
+                        return node.path("id").asText(null);
                     }
                 }
-                log.info("Jikan returned {} result(s) for title='{}' but none had a matching title", data.size(), title);
+                log.info("MAL search returned {} result(s) for title='{}' but none had a matching title", data.size(), title);
                 return null;
+            } catch (IOException e) {
+                searchUnreachableReason = e.getMessage();
+                throw e;
             }
         }
 
-        log.warn("Jikan lookup for title='{}' gave up after {} attempts", title, JIKAN_MAX_ATTEMPTS);
+        log.warn("MAL search for title='{}' gave up after {} attempts", title, SEARCH_MAX_ATTEMPTS);
         return null;
     }
 
-    private List<String> jikanTitles(JsonNode anime) {
-        List<String> titles = new ArrayList<>();
-        titles.add(anime.path("title").asText(""));
-        titles.add(anime.path("title_english").asText(""));
-        titles.add(anime.path("title_japanese").asText(""));
-        for (JsonNode synonym : anime.path("title_synonyms")) {
-            titles.add(synonym.asText(""));
+    /**
+     * Cuts the title to MAL's query limit at a word boundary. The full title is still
+     * what a result has to match.
+     */
+    public static String searchQuery(String title) {
+        String query = title.trim();
+        if (query.length() <= SEARCH_MAX_QUERY_LENGTH) {
+            return query;
         }
-        for (JsonNode alternative : anime.path("titles")) {
-            titles.add(alternative.path("title").asText(""));
+        String cut = query.substring(0, SEARCH_MAX_QUERY_LENGTH);
+        int lastSpace = cut.lastIndexOf(' ');
+        if (lastSpace >= SEARCH_MIN_QUERY_LENGTH) {
+            cut = cut.substring(0, lastSpace);
+        }
+        return cut.replaceAll("[\\s\\p{Punct}]+$", "");
+    }
+
+    private List<String> searchResultTitles(JsonNode node) {
+        List<String> titles = new ArrayList<>();
+        titles.add(node.path("title").asText(""));
+        JsonNode alternativeTitles = node.path("alternative_titles");
+        titles.add(alternativeTitles.path("en").asText(""));
+        titles.add(alternativeTitles.path("ja").asText(""));
+        for (JsonNode synonym : alternativeTitles.path("synonyms")) {
+            titles.add(synonym.asText(""));
         }
         return titles;
     }
 
-    private synchronized void waitForJikanSlot() {
-        long waitMillis = lastJikanRequestMillis + jikanMinIntervalMillis - System.currentTimeMillis();
+    private synchronized void waitForSearchSlot() {
+        long waitMillis = lastSearchRequestMillis + searchMinIntervalMillis - System.currentTimeMillis();
         if (waitMillis > 0) {
             sleep(waitMillis);
         }
-        lastJikanRequestMillis = System.currentTimeMillis();
+        lastSearchRequestMillis = System.currentTimeMillis();
     }
 
     private void sleep(long millis) {

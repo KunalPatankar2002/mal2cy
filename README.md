@@ -114,7 +114,7 @@ After that first authorization, the app will refresh MAL tokens automatically.
 - Crunchyroll: Read watch history for fully watched episode progress
 - Crunchyroll validation: `/auth/crunchyroll/validate`
 - MAL: Read/update anime list status and watched episode progress
-- Jikan: Fuzzy title matching for MAL IDs
+- MAL search API: title lookup for MAL IDs
 
 ## Watch History Sync
 
@@ -151,7 +151,7 @@ Set `NTFY_TOPIC` in `.env` to a hard-to-guess name and subscribe to the same top
 
 ## Title Matching
 
-- Crunchyroll watchlist titles are matched against your own MAL list first (main, English and alternative titles). Jikan is only a fallback: it is throttled to about one request a second, retried on HTTP 429, and a result is only accepted when one of its titles matches.
+- Crunchyroll watchlist titles are matched against your own MAL list first (main, English and alternative titles). MAL's own search is only a fallback: it is throttled to about one request a second, retried on HTTP 429 and 5xx, and a result is only accepted when one of its titles matches. If MAL search cannot be reached, the rest of that run's lookups fail at once instead of each waiting for a timeout.
 - MAL sequels ("2nd Season", "Season 3", "Part 2", "II", "...-hen" arcs) map to the parent Crunchyroll series, since Crunchyroll keeps every season under one series. When several MAL seasons share a series, watch history goes to the season that is `watching` on MAL. A Crunchyroll episode number above the MAL episode count is skipped.
 - Titles with no match are remembered in `./data/match-misses.json` and searched again after 30 days (`app.match.retry-days`).
 - Hand-written matches go in `./data/title-overrides.json` (created empty on first run):

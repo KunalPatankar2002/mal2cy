@@ -73,6 +73,7 @@ public class SyncService {
 
     public synchronized void performSync() {
         runCounts.clear();
+        malService.resetSearchAvailability();
         try {
             mergeDuplicateEntries();
 
