@@ -57,6 +57,8 @@ class MalServiceTest {
         assertEquals(28, animeList.get(0).get("totalEpisodes"));
         assertEquals(List.of("Frieren: Beyond Journey's End", "Frieren", "Sousou no Frieren"),
                 animeList.get(0).get("titleCandidates"));
+        org.mockito.Mockito.verify(client).newCall(org.mockito.ArgumentMatchers.argThat(
+                (Request request) -> "true".equals(request.url().queryParameter("nsfw"))));
     }
 
     @Test

@@ -194,7 +194,8 @@ class MatchingTest {
         assertEquals("21", service.findMalIdByTitle("ONE PIECE"));
         assertNull(service.findMalIdByTitle("Unrelated Show"));
         assertEquals("32615", service.findMalIdByTitle("Saga of Tanya the Evil"));
-        verify(client, times(2)).newCall(argThat(request -> "ONE PIECE".equals(request.url().queryParameter("q"))));
+        verify(client, times(2)).newCall(argThat(request -> "ONE PIECE".equals(request.url().queryParameter("q"))
+                && "true".equals(request.url().queryParameter("nsfw"))));
     }
 
     private MatchStore newMatchStore() {

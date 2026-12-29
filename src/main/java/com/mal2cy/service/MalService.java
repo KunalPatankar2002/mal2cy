@@ -69,12 +69,15 @@ public class MalService {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
+    // MAL's API leaves out every title it rates "gray" (such as Spy x Family Season 2)
+    // unless a request sets nsfw=true, both from the user's own list and from search.
+
     /**
      * Fetches the authenticated MAL anime list together with title alternatives,
      * current status, watched episode count, and total episode count.
      */
     public List<Map<String, Object>> getAnimeList() throws IOException {
-        String url = baseUrl + "/users/@me/animelist?fields=alternative_titles,list_status,num_episodes&limit=1000";
+        String url = baseUrl + "/users/@me/animelist?fields=alternative_titles,list_status,num_episodes&limit=1000&nsfw=true";
         ensureTokensLoaded();
         Request.Builder builder = new Request.Builder()
                 .url(url)
@@ -163,6 +166,7 @@ public class MalService {
                 .addQueryParameter("q", query)
                 .addQueryParameter("limit", "10")
                 .addQueryParameter("fields", "alternative_titles")
+                .addQueryParameter("nsfw", "true")
                 .build();
         String wanted = TitleMatcher.normalize(title);
         ensureTokensLoaded();
